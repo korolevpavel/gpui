@@ -1,0 +1,44 @@
+name: Check Windows text focus
+on:
+  push:
+    branches: [codex/verify-windows-focus]
+permissions:
+  contents: read
+jobs:
+  check:
+    if: github.repository == 'korolevpavel/gpui'
+    runs-on: windows-2022
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        project: [telegram, zed]
+    env:
+      GPUI_TEST_WINDOW_MANAGER: '1'
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_INCREMENTAL: 0
+      CARGO_BUILD_JOBS: 3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - shell: bash
+        run: |
+          cp focus.patch /tmp/
+          if [[ '${{ matrix.project }}' = zed ]]; then
+            git fetch --depth 1 https://github.com/zed-industries/gpui.git cdd4e3f8a47e338e8a0f0142f8072668e9612cc6
+            git checkout --detach FETCH_HEAD
+          fi
+          git apply --3way /tmp/focus.patch
+          f=crates/gpui_platform_windows/src/window/events.rs
+          git restore --source HEAD --worktree "$f"
+          sed -i 's/^    fn with_input_handler</    pub(super) fn with_input_handler</' "$f"
+          if cargo test --locked -p gpui_platform_windows --lib character_after_focus_change_during_input -- --test-threads=1 2>&1 | tee /tmp/red; then exit 1; fi
+          grep -F 'Some("a"), Some("b"), None' /tmp/red
+          git restore --worktree "$f"
+      - shell: bash
+        run: |
+          cargo test --locked -p gpui_platform_windows --lib character_after_focus_change_during_input -- --test-threads=1
+          cargo test --locked -p gpui_platform_windows --lib ime_character_commits_to_the_window_input_handler -- --test-threads=1
+          cargo clippy --locked -p gpui_platform_windows --lib --tests -- -D warnings
+

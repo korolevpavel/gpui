@@ -1,0 +1,146 @@
+diff --git a/crates/gpui_platform_windows/src/window.rs b/crates/gpui_platform_windows/src/window.rs
+index 8561cd437ab8a3ee153c7ebe180318219d7a7cf1..fe99ea7e74ea52845a1f5fb869016085d74eab87 100644
+--- a/crates/gpui_platform_windows/src/window.rs
++++ b/crates/gpui_platform_windows/src/window.rs
+@@ -175,6 +175,7 @@ struct WindowsWindowState {
+     /// invalidates the window.
+     frame_requested: Arc<AtomicBool>,
+     input_handler: Cell<Option<PlatformInputHandler>>,
++    input_handler_generation: Cell<u64>,
+     ime_enabled: Cell<bool>,
+     ime_composing: Cell<bool>,
+     ime_cancelling: Cell<bool>,
+@@ -243,6 +244,12 @@ pub(crate) struct WindowsWindowInner {
+ }
+ 
+ impl WindowsWindowState {
++    fn change_input_handler(&self, handler: Option<PlatformInputHandler>) {
++        self.input_handler_generation
++            .set(self.input_handler_generation.get() + 1);
++        self.input_handler.set(handler);
++    }
++
+     fn new(
+         hwnd: HWND,
+         graphics: &WindowGraphics,
+@@ -286,6 +293,7 @@ impl WindowsWindowState {
+             pressed_key_names: RefCell::default(),
+             frame_requested: Arc::new(AtomicBool::new(false)),
+             input_handler: Cell::new(input_handler),
++            input_handler_generation: Cell::new(0),
+             ime_enabled: Cell::new(true),
+             ime_composing: Cell::new(false),
+             ime_cancelling: Cell::new(false),
+@@ -1439,7 +1447,13 @@ impl PlatformWindow for WindowsWindow {
+     }
+ 
+     fn set_input_handler(&mut self, input_handler: PlatformInputHandler) {
+-        self.state.input_handler.set(Some(input_handler));
++        self.state.change_input_handler(Some(input_handler));
++    }
++
++    fn text_input_state_changed(&self, change: gpui::TextInputStateChange) {
++        if matches!(change, gpui::TextInputStateChange::FocusLost) {
++            self.state.change_input_handler(None);
++        }
+     }
+ 
+     fn take_input_handler(&mut self) -> Option<PlatformInputHandler> {
+diff --git a/crates/gpui_platform_windows/src/window/events.rs b/crates/gpui_platform_windows/src/window/events.rs
+index a134f55f2a19d54d3b52d7cc838e2ca3b682feaf..f4b2d811986aaa362a2d4a5efeb7c97c63dbdc21 100644
+--- a/crates/gpui_platform_windows/src/window/events.rs
++++ b/crates/gpui_platform_windows/src/window/events.rs
+@@ -2121,13 +2121,16 @@ impl WindowsWindowInner {
+         }
+     }
+ 
+-    fn with_input_handler<F, R>(&self, f: F) -> Option<R>
++    pub(super) fn with_input_handler<F, R>(&self, f: F) -> Option<R>
+     where
+         F: FnOnce(&mut PlatformInputHandler) -> R,
+     {
+         let mut input_handler = self.state.input_handler.take()?;
++        let generation = self.state.input_handler_generation.get();
+         let result = f(&mut input_handler);
+-        self.state.input_handler.set(Some(input_handler));
++        if self.state.input_handler_generation.get() == generation {
++            self.state.input_handler.set(Some(input_handler));
++        }
+         Some(result)
+     }
+ 
+@@ -2135,12 +2138,8 @@ impl WindowsWindowInner {
+     where
+         F: FnOnce(&mut PlatformInputHandler, f32) -> Option<R>,
+     {
+-        let mut input_handler = self.state.input_handler.take()?;
+-        let scale_factor = self.state.scale_factor.get();
+-
+-        let result = f(&mut input_handler, scale_factor);
+-        self.state.input_handler.set(Some(input_handler));
+-        result
++        self.with_input_handler(|handler| f(handler, self.state.scale_factor.get()))
++            .flatten()
+     }
+ }
+ 
+diff --git a/crates/gpui_platform_windows/src/window/tests/input.rs b/crates/gpui_platform_windows/src/window/tests/input.rs
+index b194c988118eaef459a48f85b83f725d3a838ba6..a4327041d652ff9ddc3165e165e606c09cb6aa4b 100644
+--- a/crates/gpui_platform_windows/src/window/tests/input.rs
++++ b/crates/gpui_platform_windows/src/window/tests/input.rs
+@@ -1317,6 +1317,47 @@ fn ime_character_commits_to_the_window_input_handler() -> anyhow::Result<()> {
+     Ok(())
+ }
+ 
++#[test]
++fn character_after_focus_change_during_input() -> anyhow::Result<()> {
++    let platform = Rc::new(WindowsPlatform::for_window_tests()?);
++    let received = inspect_window_on(
++        platform.clone(),
++        WindowBounds::Windowed,
++        None,
++        async move |cx, hwnd, _| {
++            let inner = platform.window_for_test(hwnd).unwrap();
++            let mut received = Vec::new();
++            for blur in [false, true] {
++                let (first, mut old) = mpsc::unbounded();
++                let (second, mut new) = mpsc::unbounded();
++                let field = |send| PlatformInputHandler::new(cx.clone(), Box::new(Commit(send)));
++                inner.state.change_input_handler(Some(field(first)));
++                inner.with_input_handler(|handler| {
++                    handler.replace_text_in_range(None, "a");
++                    inner
++                        .state
++                        .change_input_handler((!blur).then(|| field(second)));
++                });
++                inner.handle_msg(hwnd, WM_CHAR, WPARAM('b' as usize), LPARAM(1));
++                received.push((
++                    old.try_recv().ok(),
++                    old.try_recv().ok(),
++                    new.try_recv().ok(),
++                ));
++            }
++            received
++        },
++    )?;
++    assert_eq!(
++        received,
++        [
++            (Some("a".to_owned()), None, Some("b".to_owned())),
++            (Some("a".to_owned()), None, None),
++        ]
++    );
++    Ok(())
++}
++
+ struct Commit(mpsc::UnboundedSender<String>);
+ 
+ impl InputHandler for Commit {
+diff --git a/release_notes/fixed/windows-input-after-redraw.md b/release_notes/fixed/windows-input-after-redraw.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..d5a0e054e94090674b660dc3dc3c94fc093b3306
+--- /dev/null
++++ b/release_notes/fixed/windows-input-after-redraw.md
+@@ -0,0 +1,2 @@
++gpui_platform_windows: Keep the next character in the newly focused field
++when typing redraws a window. A field that lost focus stops receiving text.
