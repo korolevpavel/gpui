@@ -24,11 +24,14 @@ jobs:
           persist-credentials: false
       - shell: bash
         run: |
-          cp focus.patch /tmp/
+          git config core.autocrlf false
+          git show HEAD:focus.patch > /tmp/focus.patch
           if [[ '${{ matrix.project }}' = zed ]]; then
             git fetch --depth 1 https://github.com/zed-industries/gpui.git cdd4e3f8a47e338e8a0f0142f8072668e9612cc6
             git checkout --detach FETCH_HEAD
           fi
+          git checkout-index -f -- crates/gpui_platform_windows/src/window.rs crates/gpui_platform_windows/src/window/events.rs crates/gpui_platform_windows/src/window/tests/input.rs
+          git update-index --refresh || true
           git apply --3way /tmp/focus.patch
           f=crates/gpui_platform_windows/src/window/events.rs
           git restore --source HEAD --worktree "$f"
