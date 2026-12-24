@@ -154,6 +154,10 @@ impl Pasteboard {
                 }
             });
 
+        let mut text = text;
+        if metadata.is_none() && text.starts_with('\u{feff}') {
+            text.remove(0);
+        }
         Some(ClipboardEntry::String(ClipboardString { text, metadata }))
     }
 
@@ -410,6 +414,32 @@ mod tests {
         };
         clipboard.write(item.clone());
         assert_eq!(clipboard.read(), Some(item));
+    }
+
+    #[test]
+    fn plain_text_matches_appkit_at_a_utf8_byte_order_mark() {
+        let board = TestPasteboard::unique();
+        let kind = NSString::from_str("public.utf8-plain-text");
+        for text in [
+            "\u{feff}https://t.me/telegram",
+            "\u{feff}ёж 🦀",
+            "a\u{feff}b",
+            "\u{feff}\u{feff}x",
+        ] {
+            board.0.inner.clearContents();
+            let bytes = NSData::with_bytes(text.as_bytes());
+            assert!(board.0.inner.setData_forType(Some(&bytes), &kind));
+            let native = board.0.inner.stringForType(&kind).unwrap().to_string();
+            assert_eq!(board.read().unwrap().text(), Some(native));
+        }
+    }
+
+    #[test]
+    fn a_byte_order_mark_does_not_shift_gpui_metadata() {
+        let board = TestPasteboard::unique();
+        let item = ClipboardItem::new_string_with_json_metadata("\u{feff}two".into(), vec![3, 4]);
+        board.write(item.clone());
+        assert_eq!(board.read(), Some(item));
     }
 
     #[test]
