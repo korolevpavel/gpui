@@ -1,0 +1,53 @@
+name: Check Wayland text focus
+on:
+  push:
+    branches: [codex/verify-wayland-focus]
+permissions:
+  contents: read
+jobs:
+  check:
+    if: github.repository == 'korolevpavel/gpui'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        project: [telegram, zed]
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_INCREMENTAL: 0
+      CARGO_BUILD_JOBS: 3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: |
+          cp focus.patch probe.rs /tmp/
+          git apply focus.patch
+          file=crates/gpui_platform_linux/src/linux/wayland/window.rs
+          cp "$file" /tmp/edited.rs
+          git restore "$file"
+          cp "$file" /tmp/base.rs
+          if [[ '${{ matrix.project }}' = zed ]]; then
+            git fetch --depth 1 https://github.com/zed-industries/gpui.git cdd4e3f8a47e338e8a0f0142f8072668e9612cc6
+            git checkout --detach FETCH_HEAD
+          fi
+      - uses: ./.github/actions/linux-deps
+      - if: matrix.project == 'telegram'
+        run: |
+          root=crates/gpui_platform_linux/src/linux
+          sed -n '3862,3979p' "$root/x11/window.rs" >> "$root/wayland/window/test_window.rs"
+          cat /tmp/probe.rs >> "$root/wayland/window/test_window.rs"
+          if cargo test --locked -p gpui_platform_linux --lib wayland_focus_probe 2>&1 | tee /tmp/red; then exit 1; fi
+          grep -F 'first:replace:a,first:replace:b' /tmp/red
+        shell: bash
+      - run: |
+          file=crates/gpui_platform_linux/src/linux/wayland/window.rs
+          git merge-file "$file" /tmp/base.rs /tmp/edited.rs
+          if [[ '${{ matrix.project }}' = telegram ]]; then
+            cargo test --locked -p gpui_platform_linux --lib wayland_focus_probe
+            git restore crates/gpui_platform_linux/src/linux/wayland/window/test_window.rs
+          fi
+          cargo test --locked -p gpui_platform_linux --lib 'wayland::window::'
+          cargo clippy --locked -p gpui_platform_linux --lib --tests -- -D warnings
+
