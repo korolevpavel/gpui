@@ -1,0 +1,57 @@
+name: Check native text paste
+on:
+  push:
+    branches: [codex/verify-native-paste]
+permissions:
+  contents: read
+jobs:
+  check:
+    if: github.repository == 'korolevpavel/gpui'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        project: [telegram, zed]
+        os: [windows-2022, ubuntu-24.04]
+    env:
+      GPUI_TEST_RUNNER: github-hosted
+      GPUI_TEST_WINDOW_MANAGER: '1'
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_INCREMENTAL: 0
+      CARGO_BUILD_JOBS: 3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - shell: bash
+        run: |
+          git show HEAD:paste.patch > /tmp/paste.patch
+          if [[ '${{ matrix.project }}' = zed ]]; then
+            git fetch --depth 1 https://github.com/zed-industries/gpui.git cdd4e3f8a47e338e8a0f0142f8072668e9612cc6
+            git checkout --detach FETCH_HEAD
+          fi
+          git apply --cached --3way /tmp/paste.patch
+          git restore --worktree crates/gpui_platform_linux/src/linux/platform.rs crates/gpui_platform_windows/src/clipboard.rs
+      - if: runner.os == 'Linux'
+        uses: ./.github/actions/linux-deps
+      - shell: bash
+        run: |
+          if [[ "$RUNNER_OS" = Windows ]]; then
+            pkg=gpui_platform_windows
+            src=crates/$pkg/src/clipboard.rs
+            test_args=(isolated_clipboard_round_trips -- --ignored --test-threads=1)
+            sed -i '/if metadata.is_none() && text.starts_with/,+2d' "$src"
+          else
+            pkg=gpui_platform_linux
+            src=crates/$pkg/src/linux/platform.rs
+            test_args=(clipboard_text_strips_only_the_initial_byte_order_mark)
+            sed -i '/fn normalize_clipboard_text(/,/^}/ { /text.text.remove(0);/d; }' "$src"
+          fi
+          if cargo test --locked -p "$pkg" --lib "${test_args[@]}" 2>&1 | tee /tmp/red; then exit 1; fi
+          grep -F 'https://t.me/telegram' /tmp/red
+          git restore --worktree "$src"
+          cargo test --locked -p "$pkg" --lib "${test_args[@]}"
+          cargo test --locked -p "$pkg" --lib clipboard -- --test-threads=1
+          cargo clippy --locked -p "$pkg" --lib --tests -- -D warnings
+
