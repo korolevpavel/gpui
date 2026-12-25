@@ -1,0 +1,41 @@
+name: SumTree prepend and GPUI list operations
+on:
+  push:
+    branches: [codex/check-shared-node-prepend]
+permissions:
+  contents: read
+jobs:
+  compare:
+    if: github.repository == 'korolevpavel/gpui'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_BUILD_JOBS: 4
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+      - if: runner.os == 'Linux'
+        uses: ./.github/actions/linux-deps
+      - name: Compare node merges and list mutations
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustc --version
+          f=crates/sum_tree/src/sum_tree.rs
+          for version in before after; do
+            echo "$version"
+            if [[ "$version" = before ]]; then git restore --source HEAD~2 -- "$f"; else git restore -- "$f"; fi
+            ITERATIONS=1000 cargo test --locked -p gpui_sum_tree --lib | tee "$version.log"
+            cargo test --locked -p gpui --lib -- elements::list:: | tee -a "$version.log"
+            grep -q 'test tests::test_random ... ok' "$version.log"
+          done
+          grep -q 'prepend_keeps_the_order_and_summaries_across_splits ... ok' after.log
+          git diff --exit-code -- "$f"
