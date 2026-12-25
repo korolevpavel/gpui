@@ -1,0 +1,41 @@
+name: Check layout without obsolete tree walks
+on:
+  push:
+    branches: [codex/check-remove-layout-probes]
+permissions:
+  contents: read
+jobs:
+  compare:
+    if: github.repository == 'korolevpavel/gpui'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_BUILD_JOBS: 4
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+      - if: runner.os == 'Linux'
+        uses: ./.github/actions/linux-deps
+      - name: Compare layout, lists and windows before and after
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustc --version
+          files=(crates/gpui/src/taffy.rs)
+          for version in before after; do
+            echo "$version"
+            if [[ "$version" = before ]]; then git restore --source HEAD~2 -- "${files[@]}"; else git restore -- "${files[@]}"; fi
+            cargo test --locked -p gpui --lib -- taffy:: elements::list:: window:: | tee "$version.log"
+            grep -q 'random_changes_lay_out_like_a_new_tree ... ok' "$version.log"
+            grep -E '^test .* \.\.\. ok' "$version.log" | sort > "$version.cases"
+          done
+          diff -u before.cases after.cases
+          git diff --exit-code -- "${files[@]}"
