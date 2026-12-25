@@ -1,0 +1,46 @@
+name: Compare changes in glyph counts across a list
+on:
+  push:
+    branches: [codex/check-shifted-damage]
+permissions:
+  contents: read
+jobs:
+  compare:
+    if: github.repository == 'korolevpavel/gpui'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    env:
+      CARGO_PROFILE_RELEASE_DEBUG: 0
+      CARGO_BUILD_JOBS: 4
+      CARGO_INCREMENTAL: 0
+      XDG_RUNTIME_DIR: /tmp/graphics-runtime
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+      - uses: ./.github/actions/linux-deps
+      - name: Build both renderers and check Vulkan output
+        run: |
+          mkdir -m700 "$XDG_RUNTIME_DIR"
+          sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers vulkan-tools
+          vulkaninfo --summary | grep llvmpipe
+          dir=crates/gpui
+          rustc --version
+          for variant in a f; do
+            if [[ "$variant" = a ]]; then git restore --source HEAD~2 -- "$dir/src/scene/damage.rs"; else git restore -- "$dir/src/scene/damage.rs"; fi
+            cargo build --release --locked -p gpui_renderer_cpu --example kor_counter
+            cp target/release/examples/kor_counter counter-$variant
+            OUT_PIXELS=/tmp/counter-$variant.raw ./counter-$variant
+          done
+          test "$(stat -c%s /tmp/counter-a.raw)" = 430080000
+          cmp /tmp/counter-a.raw /tmp/counter-f.raw
+          sha256sum /tmp/counter-{a,f}.raw
+          cargo test --release --locked -p gpui_renderer_cpu --lib -- --nocapture 2>&1 | tee /tmp/tests.log
+          cargo test --release --locked -p gpui --lib scene::damage:: 2>&1 | tee -a /tmp/tests.log
+          grep -F 'adding_or_removing_a_glyph_keeps_the_rows_after_it ... ok' /tmp/tests.log
+          if grep -F 'nothing is compared' /tmp/tests.log; then exit 1; fi
+      - name: Compare frames
+        run: |
+          python3 counter-pair.py
+          python3 analyze.py counter-pair.json
