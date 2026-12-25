@@ -87,29 +87,42 @@ impl Paths {
         region: DamageRegion,
     ) {
         let paint = path.paint();
-        let area_of = |tile: &PathTile| {
+        let bounds_of = |tile: &PathTile| {
             let corner = |point: Point<f32>| point.map(ScaledPixels);
-            let bounds = Bounds::from_corners(corner(tile.top_left), corner(tile.bottom_right));
-            covered(&bounds, &paint.content_mask, region)
+            Bounds::from_corners(corner(tile.top_left), corner(tile.bottom_right))
         };
-        let visible = path
-            .tiles()
-            .iter()
-            .map(area_of)
-            .filter(|area| !area.is_empty())
-            .reduce(|one, other| DamageRegion {
-                left: one.left.min(other.left),
-                top: one.top.min(other.top),
-                right: one.right.max(other.right),
-                bottom: one.bottom.max(other.bottom),
-            });
-        let Some(visible) = visible else {
-            return;
+        let mut fill = if let Some(color) = paint.color.as_solid() {
+            if color.a <= 0.0 {
+                return;
+            }
+            BackgroundPaint::solid(color)
+        } else {
+            let visible = path
+                .tiles()
+                .iter()
+                .map(|tile| covered(&bounds_of(tile), &paint.content_mask, region))
+                .filter(|area| !area.is_empty())
+                .reduce(|one, other| DamageRegion {
+                    left: one.left.min(other.left),
+                    top: one.top.min(other.top),
+                    right: one.right.max(other.right),
+                    bottom: one.bottom.max(other.bottom),
+                });
+            let Some(visible) = visible else {
+                return;
+            };
+            BackgroundPaint::new(&paint.color, &paint.bounds, visible, strips, ramps)
         };
-        let mut fill = BackgroundPaint::new(&paint.color, &paint.bounds, visible, strips, ramps);
         let is_even_odd = paint.even_odd.as_bool();
+        let band = canvas.cut(region);
         for tile in path.tiles() {
-            let area = canvas.cut(area_of(tile));
+            let bounds = bounds_of(tile);
+            if bounds.top().as_f32() >= band.bottom as f32
+                || bounds.bottom().as_f32() <= band.top as f32
+            {
+                continue;
+            }
+            let area = covered(&bounds, &paint.content_mask, band);
             if area.is_empty() {
                 continue;
             }
@@ -808,6 +821,53 @@ fn root(c: f32, denominator: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clipped_paths_match_a_single_band() {
+        use gpui::{
+            ContentMask, PathBuilder, black, linear_color_stop, linear_gradient, point, px, white,
+        };
+
+        let mut builder = PathBuilder::fill();
+        let at = |x, y| point(px(x), px(y));
+        builder.move_to(at(-12.5, 6.25));
+        builder.line_to(at(124.5, 64.75));
+        builder.line_to(at(5.5, 88.25));
+        builder.close();
+        let path = builder.build().unwrap();
+        let clip = ContentMask {
+            bounds: Bounds::from_corners(at(4., 7.5), at(117., 80.5)),
+        };
+        let damage = DamageRegion {
+            left: 3,
+            top: 5,
+            right: 113,
+            bottom: 88,
+        };
+        let gradient = linear_gradient(
+            37.,
+            linear_color_stop(black(), 0.),
+            linear_color_stop(white(), 1.),
+        );
+        for paint in [black().opacity(0.7).into(), gradient] {
+            let path = PaintedPath::new(path.clone(), 1., clip, paint);
+            let draw = |height| {
+                let mut pixels = vec![u32::MAX; 128 * 96];
+                let mut paths = Paths::default();
+                let mut strips = Strips::default();
+                let mut ramps = Ramps::default();
+                for mut band in Canvas::new(&mut pixels, 128, 96).split(height) {
+                    paths.draw(&path, &mut strips, &mut ramps, &mut band, damage);
+                }
+                pixels
+            };
+            let full = draw(96);
+            assert!(full.iter().any(|pixel| *pixel != u32::MAX));
+            for height in [1, 7, 16, 37] {
+                assert!(full == draw(height), "band height {height}");
+            }
+        }
+    }
 
     #[test]
     fn straight_crossings_use_the_same_root_in_both_directions() {
