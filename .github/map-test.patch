@@ -1,0 +1,22 @@
+--- a/crates/gpui/src/geometry.rs
++++ b/crates/gpui/src/geometry.rs
+@@ -4361,6 +4361,19 @@
+         ] {
+             assert_eq!(px(value).to_i32(), expected);
+         }
++
++        let bounds = Bounds::new(point(px(-2.), px(6.)), size(px(10.), px(14.)));
++        let scaled = bounds.scale(1.25);
++        assert_eq!(scaled.origin, point(ScaledPixels(-2.5), ScaledPixels(7.5)));
++        assert_eq!(scaled.size, size(ScaledPixels(12.5), ScaledPixels(17.5)));
++        let device = bounds.to_device_pixels(1.25);
++        assert_eq!(device.origin, point(DevicePixels(-3), DevicePixels(8)));
++        assert_eq!(device.size, size(DevicePixels(13), DevicePixels(18)));
++        let logical = device.to_pixels(2.);
++        assert_eq!(logical.origin, point(px(-1.5), px(4.)));
++        assert_eq!(logical.size, size(px(6.5), px(9.)));
++        assert_eq!(device.size, bounds.size.to_device_pixels(1.25));
++        assert_eq!(logical.size, device.size.to_pixels(2.));
+     }
+ 
+     #[test]
