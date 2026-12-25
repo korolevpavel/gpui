@@ -1,0 +1,45 @@
+name: Check the native save dialog
+on:
+  push:
+    branches: [codex/verify-windows-suggestion]
+permissions:
+  contents: read
+jobs:
+  check:
+    if: github.repository == 'korolevpavel/gpui'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        project: [telegram, zed]
+        os: [windows-2022]
+    env:
+      GPUI_TEST_RUNNER: github-hosted
+      GPUI_TEST_WINDOW_MANAGER: '1'
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_INCREMENTAL: 0
+      CARGO_BUILD_JOBS: 3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - shell: bash
+        run: |
+          git show HEAD:suggestion.patch > /tmp/suggestion.patch
+          if [[ '${{ matrix.project }}' = zed ]]; then
+            git fetch --depth 1 https://github.com/zed-industries/gpui.git cdd4e3f8a47e338e8a0f0142f8072668e9612cc6
+            git checkout --detach FETCH_HEAD
+          fi
+          git apply --cached --3way /tmp/suggestion.patch
+          git restore --worktree crates/gpui_platform_windows/src/dialog.rs
+      - shell: bash
+        run: |
+          file=crates/gpui_platform_windows/src/dialog.rs
+          cp "$file" /tmp/fixed.rs
+          sed -i '/fn set_suggested_name(/,/^}/ { /anyhow::ensure!(/,/);/d; }' "$file"
+          if cargo test --locked -p gpui_platform_windows --lib save_dialog_rejects_a_truncated_suggestion 2>&1 | tee /tmp/red; then exit 1; fi
+          grep -F 'invoice' /tmp/red
+          cp /tmp/fixed.rs "$file"
+          cargo test --locked -p gpui_platform_windows --lib 'dialog::' -- --test-threads=1
+          cargo clippy --locked -p gpui_platform_windows --lib --tests -- -D warnings
