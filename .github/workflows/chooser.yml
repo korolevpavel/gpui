@@ -22,24 +22,28 @@ jobs:
         with:
           persist-credentials: false
       - run: |
-          cp chooser.patch /tmp/
+          cp chooser.patch chooser_probe.rs /tmp/
           if [[ '${{ matrix.project }}' = zed ]]; then
             git fetch --depth 1 https://github.com/zed-industries/gpui.git cdd4e3f8a47e338e8a0f0142f8072668e9612cc6
             git checkout --detach FETCH_HEAD
           fi
-          git apply --3way /tmp/chooser.patch
       - uses: ./.github/actions/linux-deps
       - shell: bash
         run: |
           file=crates/gpui_platform_linux/src/linux/platform.rs
-          cp "$file" /tmp/fixed.rs
-          sed -i '/if directory.as_os_str().as_encoded_bytes().contains/,/return done_rx;/{d;}' "$file"
-          sed -i '/fn prompt_for_new_path(/,/let identifier =/ { /^        }$/d; }' "$file"
-          sed -i '/(url.scheme() == "file" .*%00.*then_some(url)/c\    Some(url)' "$file"
-          if cargo test --locked -p gpui_platform_linux --lib file_picker_ -- --test-threads=1 2>&1 | tee /tmp/red; then exit 1; fi
-          grep -E 'file_picker_urls_name_local_files_only .*FAILED' /tmp/red
-          grep -E 'file_picker_rejects_invalid_save_paths_before_opening_the_dialog .*FAILED' /tmp/red
-          cp /tmp/fixed.rs "$file"
+          cat /tmp/chooser_probe.rs >> "$file"
+          cargo test --locked -p gpui_platform_linux --lib chooser_probe --no-run
+          for action in open save; do
+            if dbus-run-session -- timeout 60 cargo test --locked -p gpui_platform_linux --lib "chooser_probe::chooser_$action" -- --nocapture 2>&1 | tee /tmp/red; then exit 1; fi
+            grep -F '/tmp/wrong' /tmp/red
+          done
+          git restore "$file"
+          git apply --3way /tmp/chooser.patch
+          cat /tmp/chooser_probe.rs >> "$file"
+          for action in open save; do
+            dbus-run-session -- timeout 60 cargo test --locked -p gpui_platform_linux --lib "chooser_probe::chooser_$action" -- --nocapture
+          done
+          git restore "$file"
           cargo test --locked -p gpui_platform_linux --lib file_picker_ -- --test-threads=1
           cargo test --locked -p gpui_platform_linux --lib 'linux::platform::tests::'
           cargo clippy --locked -p gpui_platform_linux --lib --tests -- -D warnings
