@@ -84,26 +84,49 @@ impl Hole {
         canvas: &mut Canvas<'_>,
         area: DamageRegion,
     ) {
-        let straight = match self {
-            Self::Sharp(hole) => Some((hole.straight_rows(&area), element.straight_rows(&area))),
-            Self::Blurred(_) => None,
+        let (straight, plain) = match self {
+            Self::Sharp(hole) => (
+                Some((hole.straight_rows(&area), element.straight_rows(&area))),
+                0..0,
+            ),
+            Self::Blurred(_) => (None, element.plain_rows(&area)),
         };
         let mut y = area.top;
         while y < area.bottom {
+            let pixels = canvas.pixels_from(area.left, y);
             match self {
                 Self::Sharp(hole) => {
                     strengths.fill(u16::MAX);
                     weaken(strengths, hole, &area, y, |cover| 1.0 - cover);
                 }
                 Self::Blurred(hole) => {
-                    hole.write_row(y, &area, strengths);
+                    let middle = hole.write_row(y, &area, strengths);
                     for strength in &mut *strengths {
                         *strength = !*strength;
+                    }
+                    if plain.contains(&y) {
+                        if middle.len() >= 64 {
+                            blend_strengths(pixels, color, &mut strengths[..middle.start]);
+                            blend::blend_strength(
+                                &mut pixels[middle.clone()],
+                                color,
+                                strengths[middle.start],
+                            );
+                            blend_strengths(
+                                &mut pixels[middle.end..],
+                                color,
+                                &mut strengths[middle.end..],
+                            );
+                        } else {
+                            blend_strengths(pixels, color, strengths);
+                        }
+                        y += 1;
+                        continue;
                     }
                 }
             }
             weaken(strengths, element, &area, y, |cover| cover);
-            blend_strengths(canvas.pixels_from(area.left, y), color, strengths);
+            blend_strengths(pixels, color, strengths);
             let end = |halves: &[Range<i32>; 2]| {
                 halves
                     .iter()
@@ -578,6 +601,74 @@ std::thread_local! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blurred_inset_matches_drawing_narrow_strips() {
+        use gpui::{Bounds, ContentMask, Corners, ScaledPixels, point, size};
+
+        let bounds = |x: f32, y: f32, w: f32, h: f32| Bounds {
+            origin: point(x.into(), y.into()),
+            size: size(w.into(), h.into()),
+        };
+        let mut shadows = Shadows::default();
+        let mut shapes = Shapes::default();
+        for blur in [1.5, 6., 23.] {
+            for hole in [
+                bounds(10.5, 8.25, 155., 61.),
+                bounds(-40., -8., 264., 90.),
+                bounds(86., 3., 104., 49.),
+            ] {
+                let shadow = Shadow {
+                    order: 0,
+                    blur_radius: ScaledPixels(blur),
+                    bounds: bounds(4., 4.5, 174., 68.),
+                    corner_radii: Corners {
+                        top_left: ScaledPixels(27.),
+                        bottom_right: ScaledPixels(14.5),
+                        ..Default::default()
+                    },
+                    content_mask: ContentMask {
+                        bounds: bounds(2., 1., 182., 78.),
+                    },
+                    color: gpui::hsla(0.61, 0.81, 0.49, 0.83),
+                    shape_bounds: hole,
+                    shape_corner_radii: Corners::all(ScaledPixels(9.)),
+                    inset: true.into(),
+                    #[cfg(gpui_corner_curve)]
+                    corner_curve: CornerCurve::Continuous,
+                    pad: 0,
+                };
+                let mut draw = |width: usize| {
+                    let mut pixels: Vec<_> =
+                        (0u32..192 * 80).map(|i| i.wrapping_mul(1234567)).collect();
+                    let mut canvas = Canvas::new(&mut pixels, 192, 80);
+                    for left in (0..192).step_by(width) {
+                        let part = DamageRegion {
+                            left,
+                            right: (left + width as i32).min(192),
+                            top: 0,
+                            bottom: 80,
+                        };
+                        shadows.draw(
+                            &shadow,
+                            DamageRegion::default(),
+                            &mut shapes,
+                            &mut canvas,
+                            part,
+                        );
+                    }
+                    pixels
+                };
+                let expected = draw(17);
+                for width in [32, 63, 117, 192] {
+                    assert!(
+                        draw(width) == expected,
+                        "blur {blur}, hole {hole:?}, width {width}"
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn sharp_inset_matches_drawing_one_row_at_a_time() {
