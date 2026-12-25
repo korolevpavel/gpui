@@ -33,6 +33,7 @@ log.workspace = true
 smallvec.workspace = true
 
 [dev-dependencies]
+gpui_platform = { workspace = true, features = ["text-system"] }
 criterion.workspace = true
 gpui = { workspace = true, features = ["headless-renderer"] }
 
