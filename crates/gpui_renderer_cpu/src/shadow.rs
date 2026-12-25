@@ -91,20 +91,33 @@ impl Hole {
         let element_straight = element.straight_rows(&area);
         let mut y = area.top;
         while y < area.bottom {
-            match self {
+            let uniform = match self {
                 Self::Sharp(hole) => {
                     strengths.fill(u16::MAX);
-                    weaken(strengths, hole, &area, y, |cover| 1.0 - cover);
+                    weaken(strengths, hole, &area, y, |cover| 1.0 - cover)
                 }
                 Self::Blurred(hole) => {
-                    hole.write_row(y, &area, strengths);
+                    let middle = hole.write_row(y, &area, strengths);
                     for strength in &mut *strengths {
                         *strength = !*strength;
                     }
+                    middle
                 }
+            };
+            let inside = weaken(strengths, element, &area, y, |cover| cover);
+            let start = uniform.start.max(inside.start).next_multiple_of(4);
+            let length = uniform.end.min(inside.end).saturating_sub(start) / 16 * 16;
+            let pixels = canvas.pixels_from(area.left, y);
+            if length >= 128 {
+                let band = start..start + length;
+                let weight = upper_half(strengths[band.start], blend::weight(color[3]));
+                strengths[band.clone()].fill(weight);
+                blend_strengths(pixels, color, &mut strengths[..band.start]);
+                blend::blend_uniform(&mut pixels[band.clone()], color, weight);
+                blend_strengths(&mut pixels[band.end..], color, &mut strengths[band.end..]);
+            } else {
+                blend_strengths(pixels, color, strengths);
             }
-            weaken(strengths, element, &area, y, |cover| cover);
-            blend_strengths(canvas.pixels_from(area.left, y), color, strengths);
             let end = |halves: &[Range<i32>; 2]| {
                 halves
                     .iter()
@@ -141,12 +154,13 @@ fn weaken(
     area: &DamageRegion,
     y: i32,
     factor: impl Fn(f32) -> f32,
-) {
+) -> Range<usize> {
     let from = |x: i32| (x - area.left) as usize;
     let weaken = |strength: &mut u16, cover: f32| {
         *strength = (f32::from(*strength) * factor(cover)) as u16;
     };
     let Row { sides, middles } = shape.row(y, area);
+    let uniform = from(middles[0].columns.start)..from(middles[0].columns.end);
     let [left, right] = &sides;
     let nothing = |columns| Middle {
         columns,
@@ -168,6 +182,7 @@ fn weaken(
             weaken(strength, *cover);
         }
     }
+    uniform
 }
 
 /// Blends `color` over a row, and replaces the strengths by the weights for that.
@@ -967,6 +982,45 @@ mod tests {
             #[cfg(gpui_corner_curve)]
             corner_curve: curve,
             pad: 0,
+        }
+    }
+
+    #[test]
+    fn inset_spans_match_narrow_strips() {
+        let mut shadows = Shadows::default();
+        let mut shapes = Shapes::default();
+        let radii = gpui::Corners::all(gpui::ScaledPixels(22.));
+        for blur in [0., 1.5, 3., 12., 44.] {
+            for dx in [-55., 0., 47.5] {
+                let mut shadow =
+                    blurred_shadow([dx, 8., 236., 44.], radii, blur, CornerCurve::Circular);
+                shadow.bounds.origin = gpui::point(7.5.into(), 1.25.into());
+                shadow.content_mask.bounds = shadow.bounds;
+                shadow.corner_radii = radii;
+                shadow.color = gpui::hsla(0.61, 0.81, 0.49, 0.83);
+                let mut draw = |width: usize| {
+                    let mut pixels: Vec<_> =
+                        (0u32..256 * 64).map(|i| i.wrapping_mul(1234567)).collect();
+                    let mut canvas = Canvas::new(&mut pixels, 256, 64);
+                    for left in (0..256).step_by(width) {
+                        let area = DamageRegion {
+                            left,
+                            right: (left + width as i32).min(256),
+                            top: 0,
+                            bottom: 64,
+                        };
+                        shadows.draw(
+                            &shadow,
+                            DamageRegion::default(),
+                            &mut shapes,
+                            &mut canvas,
+                            area,
+                        );
+                    }
+                    pixels
+                };
+                assert!(draw(256) == draw(17), "blur {blur}, offset {dx}");
+            }
         }
     }
 

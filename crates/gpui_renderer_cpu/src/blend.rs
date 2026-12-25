@@ -91,6 +91,13 @@ pub(crate) struct Layer {
 }
 
 impl Layer {
+    fn weighted(channels: Channels, weight: u16) -> Self {
+        Self {
+            source: channels.map(|channel| upper_half(channel, weight) + ROUND),
+            keep: FULL - weight,
+        }
+    }
+
     pub(crate) fn new([b, g, r, a]: Color) -> Self {
         Self {
             source: [b * a, g * a, r * a, a].map(|channel| (channel * 65280.0 + 1.0) as u16 + 0x80),
@@ -176,6 +183,14 @@ pub(crate) fn fill(row: &mut [u32], pixel: u32) {
     rest.fill(pixel);
 }
 
+pub(crate) fn blend_uniform(row: &mut [u32], color: Color, weight: u16) {
+    if weight == 0 {
+        return;
+    }
+    let layer = Layer::weighted(channels(color), weight);
+    Pattern::new([layer], 0).blend(row);
+}
+
 /// Layers that differ from pixel to pixel.
 #[derive(Default)]
 pub(crate) struct Layers {
@@ -197,10 +212,7 @@ impl Layers {
         self.keep.clear();
         for strength in strengths {
             let weight = upper_half(*strength, alpha);
-            self.push(Layer {
-                source: channels.map(|channel| upper_half(channel, weight) + ROUND),
-                keep: FULL - weight,
-            });
+            self.push(Layer::weighted(channels, weight));
         }
     }
 
