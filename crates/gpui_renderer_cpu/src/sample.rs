@@ -204,7 +204,17 @@ impl Texel for u32 {
                     return;
                 }
             }
-            PairLayout::Overlapping | PairLayout::Scattered => {}
+            PairLayout::Enlarged { offset, period } if row.len() == columns.first.len() => {
+                match period {
+                    2 => expand::<2, 1>(row, texels, columns, *offset),
+                    3 => expand::<3, 2>(row, texels, columns, *offset),
+                    4 => expand::<4, 3>(row, texels, columns, *offset),
+                    5 => expand::<5, 4>(row, texels, columns, *offset),
+                    _ => unreachable!(),
+                }
+                return;
+            }
+            PairLayout::Enlarged { .. } | PairLayout::Overlapping | PairLayout::Scattered => {}
         }
 
         /// How many texels are looked up before the first of them are mixed. A processor waits
@@ -251,6 +261,60 @@ impl Texel for u32 {
         } else {
             mix_rows_le127(row, below, above, (256 - weight) as i16);
         }
+    }
+}
+
+fn expansion(first: &[u32]) -> Option<(usize, usize)> {
+    let mut duplicates = first[1..12]
+        .windows(2)
+        .enumerate()
+        .filter(|(_, pair)| pair[0] == pair[1])
+        .map(|(i, _)| i + 1);
+    let offset = duplicates.next()?;
+    let period = duplicates.next()? - offset;
+    if !(2..=5).contains(&period) {
+        return None;
+    }
+    let template = &first[offset..offset + period];
+    if template[1..].windows(2).any(|p| p[1] != p[0] + 1) {
+        return None;
+    }
+    first[offset..first.len() - 1 - period]
+        .iter()
+        .zip(&first[offset + period..])
+        .all(|(a, b)| *a + (period - 1) as u32 == *b)
+        .then_some((offset, period))
+}
+
+#[inline(never)]
+fn expand<const N: usize, const M: usize>(
+    row: &mut [u32],
+    texels: &[u32],
+    columns: &Columns,
+    offset: usize,
+) {
+    let start = columns.first[offset] as usize;
+    let count = (row.len() - offset - 1) / N;
+    let end = offset + N * count;
+    for index in (0..offset).chain(end..row.len()) {
+        let [a, b] = pair(texels, columns.first[index]);
+        row[index] = a.mix(b, columns.weights[index][0]);
+    }
+    let first = texels[start..].as_chunks::<M>().0;
+    let second = texels[start + 1..].as_chunks::<M>().0;
+    let weights = columns.weights[offset..end].as_chunks::<N>().0;
+    for (((pixels, left), right), weights) in row[offset..end]
+        .as_chunks_mut::<N>()
+        .0
+        .iter_mut()
+        .zip(first)
+        .zip(second)
+        .zip(weights)
+    {
+        *pixels = std::array::from_fn(|i| {
+            let j = i.saturating_sub(1);
+            left[j].mix(right[j], weights[i][0])
+        });
     }
 }
 
@@ -379,6 +443,10 @@ enum PairLayout {
         /// Positions whose weight is neither 0 nor 256, when at most one eighth of the row differs.
         exceptions: SmallVec<[(u32, u16); 16]>,
     },
+    Enlarged {
+        offset: usize,
+        period: usize,
+    },
     Scattered,
 }
 
@@ -424,6 +492,11 @@ impl Columns {
             PairLayout::Disjoint {
                 exceptions: sparse.then_some(exceptions),
             }
+        } else if first.len() >= 64
+            && width > 1
+            && let Some((offset, period)) = expansion(&first)
+        {
+            PairLayout::Enlarged { offset, period }
         } else if !first.is_empty() && width > 1 {
             let mut exceptions = SmallVec::new();
             let mut sparse = true;
@@ -650,6 +723,36 @@ impl<T: Texel> Scaler<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn enlarging_clipped_images_preserves_each_sample() {
+        let pixels: Vec<_> = (0..960u32).map(|i| i.wrapping_mul(0x2916_fa83)).collect();
+        for width in [1200, 1280, 1440, 1920, 1199, 1201, 1680] {
+            for start in 0..10 {
+                for length in [63, 64, 65, 123, width - start] {
+                    let positions =
+                        Position::along(start..start + length, 0., width as f32, pixels.len());
+                    let columns = Columns::new(positions, pixels.len());
+                    if start == 0 && length == width && matches!(width, 1200 | 1280 | 1440 | 1920) {
+                        assert!(
+                            matches!(columns.layout, PairLayout::Enlarged { .. }),
+                            "width {width}"
+                        );
+                    }
+                    let mut row = vec![0; length as usize];
+                    u32::mix_columns(&mut row, &pixels, &columns);
+                    for (i, pixel) in (start..).zip(row) {
+                        let p = Position::new((i as f32 + 0.5) / width as f32, pixels.len());
+                        assert_eq!(
+                            pixel,
+                            pixels[p.first as usize].mix(pixels[p.second as usize], p.weight),
+                            "width {width}, start {start}, length {length}, pixel {i}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn shifting_or_halving_columns_preserves_the_sample_weights_and_clip() {
