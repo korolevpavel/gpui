@@ -1,0 +1,48 @@
+name: Check CPU glyph scaling
+on:
+  push:
+    branches: [codex/check-glyph-scratch]
+permissions:
+  contents: read
+jobs:
+  compare:
+    if: github.repository == 'korolevpavel/gpui'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    env:
+      CARGO_PROFILE_RELEASE_DEBUG: 0
+      CARGO_BUILD_JOBS: 4
+      CARGO_INCREMENTAL: 0
+      XDG_RUNTIME_DIR: /tmp/graphics-runtime
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+      - uses: ./.github/actions/linux-deps
+      - name: Build both renderers and check Vulkan output
+        run: |
+          mkdir -m700 "$XDG_RUNTIME_DIR"
+          sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers vulkan-tools
+          vulkaninfo --summary | grep llvmpipe
+          dir=crates/gpui_renderer_cpu
+          rustc --version
+          for variant in a f; do
+            if [[ "$variant" = a ]]; then git restore --source HEAD~2 -- "$dir/src"; else git restore -- "$dir/src"; fi
+            cargo build --release --locked -p gpui_renderer_cpu --example kor_mixed_glyphs --example kor_scale
+            cp target/release/examples/kor_mixed_glyphs glyph-$variant
+            cp target/release/examples/kor_scale scale-$variant
+            OUT_PIXELS=/tmp/glyph-$variant.raw ./glyph-$variant
+          done
+          test "$(stat -c%s /tmp/glyph-a.raw)" = 307200000
+          cmp /tmp/glyph-a.raw /tmp/glyph-f.raw
+          sha256sum /tmp/glyph-{a,f}.raw
+          cargo test --release --locked -p gpui_renderer_cpu --lib -- --nocapture 2>&1 | tee /tmp/tests.log
+          grep -F 'monochrome_sprites_match_the_shaders ... ok' /tmp/tests.log
+          grep -F 'subpixel_sprites_match_the_shaders ... ok' /tmp/tests.log
+          if grep -F 'nothing is compared' /tmp/tests.log; then exit 1; fi
+      - name: Compare frames
+        run: |
+          python3 glyph-final.py
+          python3 scale-final.py
+          python3 analyze.py glyph-final.json scale-final.json
