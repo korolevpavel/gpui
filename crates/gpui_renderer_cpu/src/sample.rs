@@ -122,6 +122,19 @@ impl Texel for u32 {
     }
 
     fn mix_columns(row: &mut [Self], texels: &[Self], columns: &Columns) {
+        if let Some((start, equal_weights)) = columns.adjacent_pairs {
+            let pairs = texels[start..].as_chunks::<2>().0;
+            if equal_weights {
+                for (pixel, [a, b]) in row.iter_mut().zip(pairs) {
+                    *pixel = (a | b) - (((a ^ b) >> 1) & 0x7f7f_7f7f);
+                }
+                return;
+            }
+            for ((pixel, [a, b]), weight) in row.iter_mut().zip(pairs).zip(&columns.weights) {
+                *pixel = a.mix(*b, weight[0]);
+            }
+            return;
+        }
         /// How many texels are looked up before the first of them are mixed. A processor waits
         /// when it reads in one piece what it has just written in several, but not with this many
         /// between.
@@ -239,6 +252,7 @@ impl Position {
 /// once.
 pub(crate) struct Columns {
     first: Vec<u32>,
+    adjacent_pairs: Option<(usize, bool)>,
     /// The weights of the second texels, once for each channel.
     weights: Vec<Channels>,
 }
@@ -246,7 +260,7 @@ pub(crate) struct Columns {
 impl Columns {
     /// `width` is that of the tile.
     fn new(positions: impl Iterator<Item = Position>, width: usize) -> Self {
-        let (first, weights) = positions
+        let (first, weights): (Vec<u32>, Vec<Channels>) = positions
             .map(|position| {
                 let Position {
                     first,
@@ -261,7 +275,22 @@ impl Columns {
                 }
             })
             .unzip();
-        Self { first, weights }
+        let adjacent_pairs = first
+            .first()
+            .map(|x| *x as usize)
+            .filter(|start| {
+                first.len() <= width.saturating_sub(*start) / 2
+                    && first
+                        .iter()
+                        .enumerate()
+                        .all(|(i, x)| *x as usize == start + 2 * i)
+            })
+            .map(|start| (start, weights.iter().all(|w| w[0] == 128)));
+        Self {
+            first,
+            weights,
+            adjacent_pairs,
+        }
     }
 }
 
@@ -423,6 +452,58 @@ impl<T: Texel> Scaler<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn halving_columns_preserves_the_sample_weights_and_clip() {
+        for width in [1, 2, 3, 7, 32, 63, 148, 367, 512] {
+            let pixels = (0..2 * width)
+                .map(|i| (i as u32).wrapping_mul(0x2916_fa83))
+                .collect::<Vec<_>>();
+            for start in [0, width / 3] {
+                for offset in [0., 0.125, -0.25] {
+                    let positions = Position::along(
+                        start as i32..width as i32,
+                        offset,
+                        width as f32,
+                        pixels.len(),
+                    );
+                    let columns = Columns::new(positions, pixels.len());
+                    let mut row = vec![0; width - start];
+                    u32::mix_columns(&mut row, &pixels, &columns);
+                    for (i, pixel) in (start..width).zip(row) {
+                        let position =
+                            Position::new((i as f32 + 0.5 - offset) / width as f32, pixels.len());
+                        assert_eq!(
+                            pixel,
+                            pixels[position.first as usize]
+                                .mix(pixels[position.second as usize], position.weight)
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn averaging_neighbors_rounds_each_channel_up_independently() {
+        let columns = Columns::new(Position::along(0..256, 0., 256., 512), 512);
+        assert_eq!(columns.adjacent_pairs, Some((0, true)));
+        for a in 0..=255u32 {
+            let mut row = [0; 256];
+            let pixels = (0..=255u32)
+                .flat_map(|b| {
+                    [
+                        (a * 0x0101_0101) ^ 0xff00_ff00,
+                        (b * 0x0101_0101) ^ 0x00ff_00ff,
+                    ]
+                })
+                .collect::<Vec<_>>();
+            u32::mix_columns(&mut row, &pixels, &columns);
+            for (pixel, pair) in row.iter().zip(pixels.chunks_exact(2)) {
+                assert_eq!(*pixel, pair[0].mix(pair[1], 128));
+            }
+        }
+    }
 
     #[test]
     fn the_mean_of_bytes_is_what_mixing_gives() {
