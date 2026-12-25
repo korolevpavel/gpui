@@ -1,0 +1,54 @@
+name: Check entity identity for strong and weak handles
+on:
+  push:
+    branches: [codex/check-shared-entity-identity]
+permissions:
+  contents: read
+jobs:
+  compare:
+    if: github.repository == 'korolevpavel/gpui'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_BUILD_JOBS: 4
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+      - if: runner.os == 'Linux'
+        uses: ./.github/actions/linux-deps
+      - name: Compare entities, windows and elements before and after
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustc --version
+          files=(crates/gpui/src/app/entity_map.rs)
+          for version in before after; do
+            echo "$version"
+            if [[ "$version" = before ]]; then
+              git restore --source HEAD~2 -- "${files[@]}"
+              python - <<'PY'
+          from pathlib import Path
+          import subprocess
+          p = Path("crates/gpui/src/app/entity_map.rs")
+          new = subprocess.check_output(["git", "show", "HEAD:" + p.as_posix()]).decode()
+          marker = "    #[test]\n    fn test_accessed_entity_scopes"
+          case = new[new.index("    #[test]\n    fn entity_identity_survives"):new.index(marker)]
+          p.write_text(p.read_text().replace(marker, case + marker))
+          PY
+            else
+              git restore -- "${files[@]}"
+            fi
+            cargo test --locked -p gpui --lib -- app:: window:: elements:: | tee "$version.log"
+            grep -q 'entity_identity_survives_erasure_and_release ... ok' "$version.log"
+            grep -E '^test .* \.\.\. ok' "$version.log" | sort > "$version.cases"
+          done
+          diff -u before.cases after.cases
+          git diff --exit-code -- "${files[@]}"
