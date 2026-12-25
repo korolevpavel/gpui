@@ -508,6 +508,16 @@ pub(crate) fn transformed_bounds(
     {
         return bounds;
     }
+    if xy == 0.0 && yx == 0.0 {
+        let start = bounds.origin;
+        let end = bounds.bottom_right();
+        let [left, right] = [start.x.0, end.x.0].map(|x| xx * x + tx);
+        let [top, bottom] = [start.y.0, end.y.0].map(|y| yy * y + ty);
+        return Bounds::from_corners(
+            gpui::point(ScaledPixels(left.min(right)), ScaledPixels(top.min(bottom))),
+            gpui::point(ScaledPixels(left.max(right)), ScaledPixels(top.max(bottom))),
+        );
+    }
     let [first, rest @ ..] = [
         bounds.origin,
         bounds.top_right(),
@@ -530,6 +540,37 @@ pub(crate) fn transformed_bounds(
 mod tests {
     use super::*;
     use gpui::{point, size};
+
+    #[test]
+    fn axis_aligned_bounds_match_all_four_transformed_corners() {
+        let bounds = Bounds {
+            origin: point(ScaledPixels(-3.75), ScaledPixels(1.25)),
+            size: size(ScaledPixels(13.5), ScaledPixels(7.5)),
+        };
+        for x in [-1.25, 0., 0.9, 1., 2.] {
+            for y in [-0.5, 0., 1., 1.1] {
+                for tx in [-30., 0., 0.375, 262144.] {
+                    let matrix = TransformationMatrix {
+                        rotation_scale: [[x, 0.], [0., y]],
+                        translation: [tx, -0.75],
+                    };
+                    let [origin, others @ ..] = [
+                        bounds.origin,
+                        bounds.top_right(),
+                        bounds.bottom_left(),
+                        bounds.bottom_right(),
+                    ]
+                    .map(|p| point(ScaledPixels(p.x.0 * x + tx), ScaledPixels(p.y.0 * y - 0.75)));
+                    let first = others.iter().fold(origin, |a, b| a.min(b));
+                    let last = others.iter().fold(origin, |a, b| a.max(b));
+                    assert_eq!(
+                        transformed_bounds(&matrix, bounds),
+                        Bounds::from_corners(first, last)
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn horizontally_shifted_columns_match_independent_samples() {
