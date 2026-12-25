@@ -1,5 +1,5 @@
 diff --git a/crates/gpui_platform_linux/src/linux/platform.rs b/crates/gpui_platform_linux/src/linux/platform.rs
-index afe807b946f70d2e9da829f534c56650f6c29b4a..c6539cc2f630ecd126f5dd5be5494920a0404f13 100644
+index afe807b946f70d2e9da829f534c56650f6c29b4a..4a5128e9eb263b8095d53a517108de3fc55bd55e 100644
 --- a/crates/gpui_platform_linux/src/linux/platform.rs
 +++ b/crates/gpui_platform_linux/src/linux/platform.rs
 @@ -2284,7 +2284,7 @@ pub(crate) fn keystroke_underlying_dead_key(keysym: Keysym) -> Option<String> {
@@ -11,7 +11,7 @@ index afe807b946f70d2e9da829f534c56650f6c29b4a..c6539cc2f630ecd126f5dd5be5494920
          Keysym::dead_lowline => None,
          Keysym::dead_aboveverticalline => None,
          Keysym::dead_belowverticalline => None,
-@@ -2301,10 +2301,41 @@ pub(crate) fn keystroke_underlying_dead_key(keysym: Keysym) -> Option<String> {
+@@ -2301,10 +2301,11 @@ pub(crate) fn keystroke_underlying_dead_key(keysym: Keysym) -> Option<String> {
          Keysym::dead_U => None,
          Keysym::dead_small_schwa => Some("ə".to_owned()),
          Keysym::dead_capital_schwa => Some("Ə".to_owned()),
@@ -21,39 +21,46 @@ index afe807b946f70d2e9da829f534c56650f6c29b4a..c6539cc2f630ecd126f5dd5be5494920
      }
  }
 +
-+#[cfg(any(feature = "wayland", feature = "x11"))]
-+#[test]
-+fn currency_and_greek_dead_keys_show_their_spacing_symbol() {
-+    let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
-+    let table = xkb::compose::Table::new_from_locale(
-+        &context,
-+        std::ffi::OsStr::new("en_US.UTF-8"),
-+        xkb::compose::COMPILE_NO_FLAGS,
-+    )
-+    .unwrap();
-+    let mut compose = xkb::compose::State::new(&table, xkb::compose::STATE_NO_FLAGS);
-+    for (dead, key, result) in [
-+        (Keysym::dead_currency, Keysym::e, "€"),
-+        (Keysym::dead_greek, Keysym::a, "α"),
-+    ] {
-+        compose.reset();
-+        compose.feed(dead);
-+        let preedit = compose
-+            .utf8()
-+            .or_else(|| keystroke_underlying_dead_key(dead));
-+        compose.feed(Keysym::space);
-+        let symbol = compose.utf8().unwrap();
-+        assert_eq!(preedit.as_deref(), Some(symbol.as_str()), "{dead:?}");
-+        compose.reset();
-+        compose.feed(dead);
-+        compose.feed(key);
-+        assert_eq!(compose.utf8().as_deref(), Some(result));
-+    }
-+}
-+
  #[cfg(any(feature = "wayland", feature = "x11"))]
  pub(super) fn modifiers_from_xkb(keymap_state: &State) -> gpui::Modifiers {
      let shift = keymap_state.mod_name_is_active(xkb::MOD_NAME_SHIFT, xkb::STATE_MODS_EFFECTIVE);
+@@ -4206,6 +4207,36 @@ mod display_mode_tests {
+         );
+     }
+ 
++    #[cfg(any(feature = "wayland", feature = "x11"))]
++    #[test]
++    fn currency_and_greek_dead_keys_show_their_spacing_symbol() {
++        let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
++        let table = xkb::compose::Table::new_from_locale(
++            &context,
++            std::ffi::OsStr::new("en_US.UTF-8"),
++            xkb::compose::COMPILE_NO_FLAGS,
++        )
++        .unwrap();
++        let mut compose = xkb::compose::State::new(&table, xkb::compose::STATE_NO_FLAGS);
++        for (dead, key, result) in [
++            (Keysym::dead_currency, Keysym::e, "€"),
++            (Keysym::dead_greek, Keysym::a, "α"),
++        ] {
++            compose.reset();
++            compose.feed(dead);
++            let preedit = compose
++                .utf8()
++                .or_else(|| keystroke_underlying_dead_key(dead));
++            compose.feed(Keysym::space);
++            let symbol = compose.utf8().unwrap();
++            assert_eq!(preedit.as_deref(), Some(symbol.as_str()), "{dead:?}");
++            compose.reset();
++            compose.feed(dead);
++            compose.feed(key);
++            assert_eq!(compose.utf8().as_deref(), Some(result));
++        }
++    }
++
+     fn assert_error_contains(result: anyhow::Result<()>, expected: &str) {
+         let error = result.expect_err("the transition fails");
+         assert!(
 diff --git a/release_notes/fixed/linux-compose-symbols.md b/release_notes/fixed/linux-compose-symbols.md
 new file mode 100644
 index 0000000000000000000000000000000000000000..e7475394105a91ff802e8aed9e8c0a44bb270ec1
