@@ -307,6 +307,7 @@ impl Position {
 
 /// Positions along a row. The second texel always follows the first one, so that both are read at
 /// once.
+#[derive(Default)]
 pub(crate) struct Columns {
     first: Vec<u32>,
     max_first: u32,
@@ -316,6 +317,7 @@ pub(crate) struct Columns {
 }
 
 /// Where the pairs of texels are that the columns are mixed from.
+#[derive(Default)]
 enum PairLayout {
     /// Each pair starts one texel after the last one, as in a picture that is moved by a part of a
     /// pixel. The first and the last pair can be cut off by the edges of the picture.
@@ -325,31 +327,43 @@ enum PairLayout {
         /// Positions whose weight is not 128, when at most one eighth of the row differs.
         exceptions: Option<Vec<(u32, u16)>>,
     },
+    #[default]
     Scattered,
 }
 
 impl Columns {
     /// `width` is that of the tile.
     pub(crate) fn new(positions: impl Iterator<Item = Position>, width: usize) -> Self {
-        let mut max_first = 0;
-        let (first, weights): (Vec<u32>, Vec<Channels>) = positions
-            .map(|position| {
-                let Position {
-                    first,
-                    second,
-                    weight,
-                } = position;
-                let (first, weight) = if first == second && width > 1 {
-                    // The last texel is the second one of the last pair.
-                    (first - 1, [256; 4])
-                } else {
-                    (first, [weight; 4])
-                };
-                max_first = max_first.max(first);
-                (first, weight)
-            })
-            .unzip();
-        let layout = if first.len() >= BLOCK + 2
+        let mut columns = Self::default();
+        columns.reset(positions, width);
+        columns
+    }
+
+    #[inline]
+    fn reset(&mut self, positions: impl Iterator<Item = Position>, width: usize) {
+        let Self {
+            first,
+            weights,
+            max_first,
+            layout,
+        } = self;
+        first.clear();
+        weights.clear();
+        *max_first = 0;
+        let (count, _) = positions.size_hint();
+        first.reserve(count);
+        weights.reserve(count);
+        for position in positions {
+            let (index, weight) = if position.first == position.second && width > 1 {
+                (position.first - 1, 256)
+            } else {
+                (position.first, position.weight)
+            };
+            *max_first = (*max_first).max(index);
+            first.push(index);
+            weights.push([weight; 4]);
+        }
+        *layout = if first.len() >= BLOCK + 2
             && first[1..first.len() - 1]
                 .windows(2)
                 .all(|p| p[1] == p[0] + 1)
@@ -373,12 +387,6 @@ impl Columns {
         } else {
             PairLayout::Scattered
         };
-        Self {
-            first,
-            max_first,
-            weights,
-            layout,
-        }
     }
 }
 
@@ -490,6 +498,7 @@ impl<'a, T: Texel> Tile<'a, T> {
 ///
 /// Rows next to each other often show the same rows of the tile, so the last two of those are
 /// kept, already stretched to the new width.
+#[derive(Default)]
 pub(crate) struct Scaler<T> {
     columns: Columns,
     rows: [StretchedRow<T>; 2],
@@ -508,6 +517,18 @@ impl<T: Texel> Scaler<T> {
             columns: Columns::new(columns, width),
             rows: Default::default(),
         }
+    }
+
+    pub(crate) fn reset(
+        &mut self,
+        columns: impl Iterator<Item = Position>,
+        width: usize,
+    ) -> &Columns {
+        self.columns.reset(columns, width);
+        for row in &mut self.rows {
+            row.number = None;
+        }
+        &self.columns
     }
 
     pub(crate) fn sample_row(&mut self, tile: &Tile<'_, T>, y: Position, row: &mut [T]) {
@@ -610,6 +631,19 @@ mod tests {
                 let expected = across(upper).mix(across(lower), 128);
                 assert_eq!(u8::mean(upper, lower), expected, "{upper:?} {lower:?}");
             }
+        }
+    }
+
+    #[test]
+    fn scaling_another_glyph_forgets_both_source_rows() {
+        let mut scaler = Scaler::default();
+        for value in [31u8, 217] {
+            let mut buffer = Vec::new();
+            let tile = Tile::build(&mut buffer, 3, 2, |_, row| row.fill(value));
+            scaler.reset(Position::along(0..5, 0.0, 5.0, 3), 3);
+            let mut row = [0; 5];
+            scaler.sample_row(&tile, Position::new(0.5, 2), &mut row);
+            assert_eq!(row, [value; 5]);
         }
     }
 
