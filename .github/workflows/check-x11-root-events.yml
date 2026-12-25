@@ -1,0 +1,52 @@
+name: X11 window manager requests
+on:
+  push:
+    branches: [codex/check-x11-root-events]
+permissions:
+  contents: read
+jobs:
+  compare:
+    if: github.repository == 'korolevpavel/gpui'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_BUILD_JOBS: 4
+      CARGO_INCREMENTAL: 0
+      XDG_RUNTIME_DIR: /tmp/xwm-runtime
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+      - uses: ./.github/actions/linux-deps
+      - name: Observe messages on a private root window
+        run: |
+          mkdir -m700 "$XDG_RUNTIME_DIR"
+          sudo apt-get install -y --no-install-recommends xvfb xauth xdotool x11-utils x11-xkb-utils dbus-x11 mesa-vulkan-drivers
+          rustc --version
+          f=crates/gpui_platform_linux/src/linux/x11/window.rs
+          cat >> "${f%.rs}/window_manager_tests.rs" <<'RS'
+
+          #[test]
+          #[ignore = "requires a private display"]
+          fn isolated_display_minimize_and_menu_requests() {
+              let _display = DISPLAY.lock().unwrap_or_else(PoisonError::into_inner);
+              run(WindowManager::connect(), async |manager, window, _, cx| {
+                  manager.listen();
+                  window.update(cx, |_, window, _| window.minimize_window()).unwrap();
+                  assert_eq!(manager.requests("WM_CHANGE_STATE"), 1);
+                  window.update(cx, |_, window, _| window.show_window_menu(point(px(10.), px(10.)))).unwrap();
+                  assert_eq!(manager.requests("_GTK_SHOW_WINDOW_MENU"), 1);
+              });
+          }
+          RS
+          git restore --source HEAD~2 -- "$f"
+          for version in before after; do
+            echo "$version"
+            if [[ "$version" = after ]]; then git restore -- "$f"; fi
+            cargo test --locked -p gpui_platform_linux --lib x11:: -- --test-threads=1
+            for case in isolated_display_a_double_click_on_the_title_bar_asks_to_maximize isolated_display_drags_windows_only_while_a_button_is_pressed isolated_display_minimize_and_menu_requests; do
+              timeout 100 xvfb-run -a dbus-run-session -- bash -c 'export GPUI_TEST_ISOLATED_DISPLAY="$DISPLAY"; exec "$@"' _ cargo test --locked -p gpui_platform_linux --lib "$case" -- --ignored --test-threads=1
+            done
+          done
