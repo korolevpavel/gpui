@@ -1,0 +1,45 @@
+name: Check Linux dead key preedit
+on:
+  push:
+    branches: [codex/verify-linux-compose-symbols]
+permissions:
+  contents: read
+jobs:
+  check:
+    if: github.repository == 'korolevpavel/gpui'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        project: [telegram, zed]
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_INCREMENTAL: 0
+      CARGO_BUILD_JOBS: 3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: |
+          cp compose.patch /tmp/
+          if [[ '${{ matrix.project }}' = zed ]]; then
+            git fetch --depth 1 https://github.com/zed-industries/gpui.git cdd4e3f8a47e338e8a0f0142f8072668e9612cc6
+            git checkout --detach FETCH_HEAD
+          fi
+      - uses: ./.github/actions/linux-deps
+      - shell: bash
+        run: |
+          file=crates/gpui_platform_linux/src/linux/platform.rs
+          grep -EH 'dead_(currency|greek)' /usr/share/X11/xkb/symbols/{de,fr,us,eu,latin,level3,gr} | head -15 || true
+          grep -E '^<dead_(currency|greek)> <(a|e|space)>' /usr/share/X11/locale/en_US.UTF-8/Compose
+          git apply --3way /tmp/compose.patch
+          sed -i -E 's/Keysym::dead_(currency|greek) => Some\(.*\),/Keysym::dead_\1 => None,/' "$file"
+          test_name=currency_and_greek_dead_keys_show_their_spacing_symbol
+          if cargo test --locked -p gpui_platform_linux --lib "$test_name" > /tmp/red 2>&1; then exit 1;fi
+          tail -32 /tmp/red
+          grep -F 'left: None' /tmp/red
+          git restore --worktree -- "$file"
+          cargo test --locked -p gpui_platform_linux --lib "$test_name"
+          cargo test --locked -p gpui_platform_linux --lib 'linux::platform::tests::'
+          cargo clippy --locked -p gpui_platform_linux --lib --tests -- -D warnings
