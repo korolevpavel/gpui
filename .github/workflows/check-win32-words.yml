@@ -1,0 +1,57 @@
+name: Windows message coordinates and wheel deltas
+on:
+  push:
+    branches: [codex/check-win32-words]
+permissions:
+  contents: read
+jobs:
+  compare:
+    if: github.repository == 'korolevpavel/gpui'
+    runs-on: windows-2022
+    timeout-minutes: 50
+    env:
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_BUILD_JOBS: 4
+      CARGO_INCREMENTAL: 0
+      GPUI_TEST_WINDOW_MANAGER: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+      - name: Exercise message words and native window input
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustc --version
+          f=crates/gpui_platform_windows/src/util.rs
+          cat > probe.rs <<'RS'
+
+          #[cfg(test)]
+          mod word_checks {
+          use super::{HiLoWord, LPARAM, WPARAM};
+
+          #[test]
+          fn signed_and_unsigned_words_for_every_half() {
+              for lo in 0..=u16::MAX {
+                  let hi = !lo;
+                  let bits = (usize::MAX << 16 << 16) | (usize::from(hi) << 16) | usize::from(lo);
+                  let x = i16::from_ne_bytes(lo.to_ne_bytes());
+                  let y = i16::from_ne_bytes(hi.to_ne_bytes());
+                  for input in [&WPARAM(bits) as &dyn HiLoWord, &LPARAM(bits as isize)] {
+                      assert_eq!((input.loword(), input.hiword()), (lo, hi));
+                      assert_eq!((input.signed_loword(), input.signed_hiword()), (x, y));
+                  }
+              }
+          }
+          }
+          RS
+          for version in before after; do
+            echo "$version"
+            if [[ "$version" = before ]]; then git restore --source HEAD~2 -- "$f"; else git restore -- "$f"; fi
+            cat probe.rs >> "$f"
+            cargo test --locked -p gpui_platform_windows --lib -- signed_and_unsigned_words_for_every_half test_scan_code_from_lparam window::tests::input:: --test-threads=1 | tee "$version.log"
+            grep -q 'signed_and_unsigned_words_for_every_half ... ok' "$version.log"
+            grep -q 'client_drag_captures_until_release_and_wheels_use_screen_coordinates ... ok' "$version.log"
+            grep -q 'test_scan_code_from_lparam ... ok' "$version.log"
+          done
