@@ -39,7 +39,7 @@ mod chooser_probe {
         platform.run(Box::new(move || {
             let executor = app.foreground_executor();
             executor.spawn(async move {
-                let _portal = zbus::connection::Builder::session().serve_at("/org/freedesktop/portal/desktop", Chooser).unwrap().name("org.freedesktop.portal.Desktop").unwrap().build().await.unwrap();
+                let _portal = zbus::connection::Builder::session().serve_at("/org/freedesktop/portal/desktop", Chooser).name("org.freedesktop.portal.Desktop").build().await.unwrap();
                 if open {
                     let result = app.prompt_for_paths(PathPromptOptions { files:true, directories:false, multiple:true, prompt:None }).await.unwrap().unwrap().unwrap();
                     println!("chosen: {result:?}");
