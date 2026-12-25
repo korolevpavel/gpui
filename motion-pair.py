@@ -1,7 +1,7 @@
 import subprocess, random, json, statistics, pathlib
-rng=random.Random(3751)
+rng=random.Random(3774)
 values={}
-for i in range(40):
+for i in range(100):
     order=['a','f']
     rng.shuffle(order)
     for name in order:

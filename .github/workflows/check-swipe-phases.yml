@@ -1,7 +1,7 @@
 name: Compare horizontal photo movement
 on:
   push:
-    branches: [codex/check-swipe-phases]
+    branches: [codex/check-swipe-repeat]
 permissions:
   contents: read
 jobs:
@@ -18,7 +18,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-          fetch-depth: 3
+          fetch-depth: 4
       - uses: ./.github/actions/linux-deps
       - name: Build both renderers and check Vulkan output
         run: |
@@ -28,7 +28,7 @@ jobs:
           dir=crates/gpui_renderer_cpu
           rustc --version
           for variant in a f; do
-            if [[ "$variant" = a ]]; then git restore --source HEAD~2 -- "$dir/src"; else git restore -- "$dir/src"; fi
+            if [[ "$variant" = a ]]; then git restore --source HEAD~3 -- "$dir/src"; else git restore -- "$dir/src"; fi
             cargo build --release --locked -p gpui_renderer_cpu --example kor_motion
             cp target/release/examples/kor_motion motion-$variant
             OUT_PIXELS=/tmp/motion-$variant.raw ./motion-$variant
