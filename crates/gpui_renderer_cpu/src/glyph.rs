@@ -14,7 +14,7 @@ use crate::{
     blend::{self, Channels, Color},
     cache::Cache,
     renderer::covered,
-    sample::{BLOCK, Columns, Position, Scaler, Texel, Tile},
+    sample::{BLOCK, Position, Scaler, Texel, Tile},
 };
 
 /// Draws glyphs, and remembers how to correct them for the latest colors.
@@ -22,6 +22,8 @@ pub(crate) struct Glyphs {
     correction: GlyphCorrection,
     inks: Cache<Ink, 5, 64>,
     /// Memory for sprites that don't show their tile as it is.
+    scaler: Scaler<u8>,
+    subpixel_scaler: Scaler<u32>,
     coverage: Vec<u8>,
     subpixel_coverage: Vec<u32>,
 }
@@ -39,6 +41,8 @@ impl Default for Glyphs {
         Self {
             correction: GlyphCorrection::from_env(),
             inks: Cache::default(),
+            scaler: Scaler::new(std::iter::empty(), 0),
+            subpixel_scaler: Scaler::new(std::iter::empty(), 0),
             coverage: Vec::new(),
             subpixel_coverage: Vec::new(),
         }
@@ -59,14 +63,14 @@ impl Glyphs {
         let Some(tile) = tiles.monochrome(&sprite.tile) else {
             return;
         };
-        let mut buffer = std::mem::take(&mut self.coverage);
         if let Some((area, tile)) = place(
             tile,
             &sprite.bounds,
             &sprite.content_mask,
             &sprite.transformation,
             region,
-            &mut buffer,
+            &mut self.scaler,
+            &mut self.coverage,
         ) {
             let ink = ink(&mut self.inks, sprite.color, false, &self.correction);
             let stride = canvas.stride();
@@ -75,7 +79,6 @@ impl Glyphs {
                 ink.blend_monochrome(pixels, stride, tile);
             });
         }
-        self.coverage = buffer;
     }
 
     pub(crate) fn draw_subpixel(
@@ -92,14 +95,14 @@ impl Glyphs {
         let Some(tile) = tiles.subpixel(&sprite.tile) else {
             return;
         };
-        let mut buffer = std::mem::take(&mut self.subpixel_coverage);
         if let Some((area, tile)) = place(
             tile,
             &sprite.bounds,
             &sprite.content_mask,
             &sprite.transformation,
             region,
-            &mut buffer,
+            &mut self.subpixel_scaler,
+            &mut self.subpixel_coverage,
         ) {
             let ink = ink(&mut self.inks, sprite.color, true, &self.correction);
             let stride = canvas.stride();
@@ -108,7 +111,6 @@ impl Glyphs {
                 ink.blend_subpixel(pixels, stride, tile, is_bgr);
             });
         }
-        self.subpixel_coverage = buffer;
     }
 }
 
@@ -269,6 +271,7 @@ fn place<'a, T: GlyphTexel>(
     mask: &ContentMask<ScaledPixels>,
     transformation: &TransformationMatrix,
     region: DamageRegion,
+    scaler: &mut Scaler<T>,
     buffer: &'a mut Vec<T>,
 ) -> Option<(DamageRegion, Tile<'a, T>)> {
     let transformed = transformed_bounds(transformation, *bounds);
@@ -338,20 +341,23 @@ fn place<'a, T: GlyphTexel>(
             });
             return Some((area, scaled));
         }
-        let columns = Columns::new(
+        let columns = scaler.reset(
             Position::along(columns, left, width, tile.width),
             tile.width,
         );
         let scaled = Tile::build(buffer, across, down, |y, row| {
-            T::mix_columns(row, tile.row(start + y), &columns);
+            T::mix_columns(row, tile.row(start + y), columns);
         });
         return Some((area, scaled));
     }
-    let columns = Position::along(columns, left, width, tile.width);
-    let mut scaler = Scaler::new(columns, tile.width);
-    let rows = Position::along(rows, top, height, tile.height).collect::<Vec<_>>();
-    let scaled = Tile::build(buffer, across, down, |y, row| {
-        scaler.sample_row(&tile, rows[y], row);
+    scaler.reset(
+        Position::along(columns, left, width, tile.width),
+        tile.width,
+    );
+    let mut rows = Position::along(rows, top, height, tile.height);
+    let scaled = Tile::build(buffer, across, down, |_, row| {
+        let y = rows.next().expect("one position per output row");
+        scaler.sample_row(&tile, y, row);
     });
     Some((area, scaled))
 }
@@ -589,6 +595,7 @@ mod tests {
     fn scrolling_clipped_glyphs_matches_sampling_both_axes() {
         assert_eq!(consecutive_texels(4..9, 2., 8., 8), Some(2));
         assert_eq!(consecutive_texels(0..11, 0., 11., 11), None);
+        let mut scaler = Scaler::new(std::iter::empty(), 0);
         for side in [8, 11, 24] {
             let mut source = Vec::new();
             let tile = Tile::build(&mut source, side, side, |y, row| {
@@ -598,6 +605,7 @@ mod tests {
             });
             let length = side as f32;
             for (left, top, width, height) in [
+                (-0.25, 0.25, length, length),
                 (-1., 0.25, length, length),
                 (0.25, -1., length, length),
                 (0., -0.75, length, length * 1.5),
@@ -620,6 +628,7 @@ mod tests {
                     &ContentMask { bounds },
                     &TransformationMatrix::unit(),
                     region,
+                    &mut scaler,
                     &mut buffer,
                 )
                 .expect("glyph intersects the clip");

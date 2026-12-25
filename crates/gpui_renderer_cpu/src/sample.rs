@@ -604,6 +604,18 @@ impl<T: Texel> Scaler<T> {
         }
     }
 
+    pub(crate) fn reset(
+        &mut self,
+        columns: impl Iterator<Item = Position>,
+        width: usize,
+    ) -> &Columns {
+        self.columns = Columns::new(columns, width);
+        for row in &mut self.rows {
+            row.number = None;
+        }
+        &self.columns
+    }
+
     pub(crate) fn sample_row(&mut self, tile: &Tile<'_, T>, y: Position, row: &mut [T]) {
         let [above, below] = &mut self.rows;
         if y.weight == 0 || y.first == y.second {
@@ -720,6 +732,19 @@ mod tests {
                 let expected = across(upper).mix(across(lower), 128);
                 assert_eq!(u8::mean(upper, lower), expected, "{upper:?} {lower:?}");
             }
+        }
+    }
+
+    #[test]
+    fn scaling_another_glyph_forgets_both_source_rows() {
+        let mut scaler = Scaler::new(std::iter::empty(), 0);
+        for value in [31u8, 217] {
+            let mut buffer = Vec::new();
+            let tile = Tile::build(&mut buffer, 3, 2, |_, row| row.fill(value));
+            scaler.reset(Position::along(0..5, 0.0, 5.0, 3), 3);
+            let mut row = [0; 5];
+            scaler.sample_row(&tile, Position::new(0.5, 2), &mut row);
+            assert_eq!(row, [value; 5]);
         }
     }
 
