@@ -1,0 +1,35 @@
+name: Wayland window event routing
+on:
+  push:
+    branches: [codex/check-wayland-dispatch]
+permissions:
+  contents: read
+jobs:
+  compare:
+    if: github.repository == 'korolevpavel/gpui'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_BUILD_JOBS: 4
+      CARGO_INCREMENTAL: 0
+      XDG_RUNTIME_DIR: /tmp/wl-runtime
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+      - uses: ./.github/actions/linux-deps
+      - name: Send events from the test compositor
+        run: |
+          mkdir -m700 "$XDG_RUNTIME_DIR"
+          sudo apt-get install -y --no-install-recommends xvfb xauth xdotool x11-utils x11-xkb-utils dbus-x11 mesa-vulkan-drivers
+          rustc --version
+          f=crates/gpui_platform_linux/src/linux/wayland/client.rs
+          for version in before after; do
+            echo "$version"
+            if [[ "$version" = before ]]; then git restore --source HEAD~2 -- "$f"; else git restore -- "$f"; fi
+            dbus-run-session -- cargo test --locked -p gpui_platform_linux --lib wayland:: -- --test-threads=1
+            dbus-run-session -- cargo test --locked -p gpui_platform_linux --test display wayland:: -- --ignored --test-threads=1
+          done
+          git diff --exit-code -- "$f"
