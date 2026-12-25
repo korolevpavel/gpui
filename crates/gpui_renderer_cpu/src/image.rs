@@ -553,6 +553,9 @@ fn blend_covered(
     is_premultiplied: bool,
 ) {
     for ((below, pixel), opacity) in below.iter_mut().zip(pixels).zip(opacity) {
+        if *opacity == 0 {
+            continue;
+        }
         let alpha = (pixel >> 24) as u8;
         let weight = upper_half(widen(alpha), *opacity);
         let colors = if is_premultiplied {
@@ -630,6 +633,27 @@ mod tests {
     fn next_u32(seed: &mut u64) -> u32 {
         *seed = seed.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(1);
         (*seed >> 32) as u32
+    }
+
+    #[test]
+    fn short_picture_edges_leave_the_rest_of_the_block_untouched() {
+        let below = [0x12345678, 0x00ffffff, 0xff804020, 0xffffffff];
+        let source = [0xff112233, 0x00ffff00, 0x84402266, 0xffffffff];
+        for premultiplied in [false, true] {
+            for length in 1..=4 {
+                let mut weights = [FULL / 2, FULL, 1, FULL - 1];
+                weights[length..].fill(0);
+                let mut result = below;
+                blend_covered(&mut result, &source, &weights, premultiplied);
+                for i in 0..length {
+                    assert_eq!(
+                        result[i],
+                        reference_blend_pixel(below[i], source[i], weights[i], premultiplied)
+                    );
+                }
+                assert_eq!(result[length..], below[length..]);
+            }
+        }
     }
 
     #[test]
