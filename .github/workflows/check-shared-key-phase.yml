@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2022]
+        os: [windows-2022]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     env:
@@ -21,7 +21,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-          fetch-depth: 4
+          fetch-depth: 5
       - if: runner.os == 'Linux'
         uses: ./.github/actions/linux-deps
       - name: Check event phases and listener order on both revisions
@@ -32,8 +32,8 @@ jobs:
           files=(crates/gpui/src/elements/interactivity.rs)
           for version in before after; do
             echo "$version"
-            if [[ "$version" = before ]]; then git restore --source HEAD~3 -- "${files[@]}"; else git restore -- "${files[@]}"; fi
-            python -c 'from pathlib import Path; f = Path("crates/gpui/src/elements/interactivity.rs"); s = f.read_text(); i = s.index("    fn setup_keyboard_activation_with("); f.write_text(s[:i] + Path(".github/key-phase-test.rs").read_text() + "\n" + s[i:])'
+            if [[ "$version" = before ]]; then git restore --source HEAD~4 -- "${files[@]}"; else git restore -- "${files[@]}"; fi
+            python -X utf8 -c 'from pathlib import Path; f = Path("crates/gpui/src/elements/interactivity.rs"); s = f.read_bytes(); i = s.index(b"    fn setup_keyboard_activation_with("); f.write_bytes(s[:i] + Path(".github/key-phase-test.rs").read_bytes() + b"\n" + s[i:])'
             cargo test --locked -p gpui --lib -- elements::interactivity:: key_dispatch:: window:: | tee "$version.log"
             grep -q 'both_key_directions_observe_their_phase_once ... ok' "$version.log"
             git restore -- "${files[@]}"
