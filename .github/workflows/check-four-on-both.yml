@@ -1,0 +1,59 @@
+name: Verify four GPUI changes on Telegram and Zed
+on:
+  push:
+    branches: [codex/check-four-on-both]
+permissions:
+  contents: read
+jobs:
+  compare:
+    if: github.repository == 'korolevpavel/gpui'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+        tree: [telegram, zed]
+        exclude:
+          - os: windows-2022
+            tree: zed
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_BUILD_JOBS: 4
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+      - if: runner.os == 'Linux'
+        uses: ./.github/actions/linux-deps
+      - name: Exercise upstream and four separate commits
+        shell: bash
+        env:
+          TREE: ${{ matrix.tree }}
+        run: |
+          set -euo pipefail
+          if [[ "$TREE" == zed ]]; then
+            git fetch --no-tags --depth=1 https://github.com/zed-industries/gpui.git 9b5c8f975d1888f4d4c343af726f7a463d027bba
+            git checkout --detach FETCH_HEAD
+          else
+            git checkout --detach 3b3adcf9f5b450476ce490273f933521fa2ee191
+          fi
+          git rev-parse HEAD
+          rustc --version
+          patches=(0363c436f5f2d893e876fda9f5e628282032bc76 beb896c6a000713163b8acfebcd4bed14ed8e409 d33cbc08cca654a623ab531598f71e5646d1e1b4 b6385f2f3c4954517fd94d530524a38ca3730a66)
+          git fetch --no-tags --depth=2 https://github.com/korolevpavel/gpui.git "${patches[@]}"
+          for version in upstream patched; do
+            echo "$version"
+            if [[ "$version" = patched ]]; then
+              for sha in "${patches[@]}"; do git diff -U2 "$sha^" "$sha" | git apply --index -; done
+              git diff --cached --stat
+              git diff --cached --check
+              cargo test --locked -p gpui --test input_events --test length_serde
+            fi
+            cargo test --locked -p gpui --lib -- --test-threads=4 > "$version.log" 2>&1 || { grep -E "FAILED|error:|error\[" "$version.log" | tail -18; tail -12 "$version.log"; exit 1; }
+            grep -E 'test result:|geometry::tests::test_pixels_to_i32 |random_changes_lay_out_like_a_new_tree' "$version.log"
+            grep -E '^test .* [.][.][.] ok$' "$version.log" | sort > "$version.names"
+          done
+          cmp upstream.names patched.names
